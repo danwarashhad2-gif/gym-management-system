@@ -1,4 +1,5 @@
 #include <iostream>
+#include <fstream>
 #include <string>
 #include <limits>
 #include <iomanip>
@@ -9,12 +10,35 @@ const int MAX_MEMBERS = 3;
 const int DAYS_IN_WEEK = 7;
 const int NUM_EQUIPMENT = 3;
 const int NUM_SLOTS = 4;
+const string DATA_FILE = "gym_data.txt";
+
+enum MembershipPlan {
+    PLAN_MONTHLY = 1,
+    PLAN_QUARTERLY = 2,
+    PLAN_ANNUAL = 3
+};
+
+enum FeeStatus {
+    FEE_UNPAID = 0,
+    FEE_PAID = 1
+};
+
+enum MenuOption {
+    OPT_REGISTER = 1,
+    OPT_MARK_ATTENDANCE = 2,
+    OPT_VIEW_ATTENDANCE = 3,
+    OPT_BOOK_SLOT = 4,
+    OPT_SEARCH_MEMBER = 5,
+    OPT_UPDATE_FEE = 6,
+    OPT_SAVE_LOAD = 7,
+    OPT_EXIT = 8
+};
 
 struct Member {
     int id;
     string name;
-    string plan;
-    bool feePaid;
+    MembershipPlan plan;
+    FeeStatus feeStatus;
     bool registered;
 };
 
@@ -35,49 +59,61 @@ const string DAY_NAMES[DAYS_IN_WEEK] = {
     "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"
 };
 
-// Clears invalid stream state and discards leftover input on the current line
-void clearInputStream() {
+void clearInputBuffer() {
     cin.clear();
     cin.ignore(numeric_limits<streamsize>::max(), '\n');
 }
 
-// Reads an integer within [minVal, maxVal] safely
-int getValidatedInt(const string& prompt, int minVal, int maxVal) {
+int readIntInRange(const string& prompt, int minVal, int maxVal) {
     int value;
     while (true) {
         cout << prompt;
         if (cin >> value) {
-            if (cin.peek() == '\n' || cin.peek() == ' ' || cin.peek() == '\r') {
+            char nextChar = cin.peek();
+            if (nextChar == '\n' || nextChar == '\r' || nextChar == ' ' || nextChar == EOF) {
                 if (value >= minVal && value <= maxVal) {
                     cin.ignore(numeric_limits<streamsize>::max(), '\n');
                     return value;
                 }
             }
         }
-        cout << "Invalid input! Please enter a whole number between "
-             << minVal << " and " << maxVal << ".\n";
-        clearInputStream();
+        cout << "Invalid input. Please enter a number from " << minVal << " to " << maxVal << ".\n";
+        clearInputBuffer();
     }
 }
 
-// Reads a non-empty line of text
-string getValidatedNonEmptyLine(const string& prompt) {
-    string input;
+string readNonEmptyLine(const string& prompt) {
+    string text;
     while (true) {
         cout << prompt;
-        getline(cin, input);
+        getline(cin, text);
 
-        // Trim leading/trailing spaces to check if anything meaningful was entered
-        size_t first = input.find_first_not_of(" \t\r\n");
-        if (first != string::npos) {
-            size_t last = input.find_last_not_of(" \t\r\n");
-            return input.substr(first, last - first + 1);
+        size_t start = text.find_first_not_of(" \t\r\n");
+        if (start != string::npos) {
+            size_t end = text.find_last_not_of(" \t\r\n");
+            return text.substr(start, end - start + 1);
         }
         cout << "Input cannot be empty. Please try again.\n";
     }
 }
 
-// Finds member index by ID, or returns -1 if not found among registered members
+string planToString(MembershipPlan plan) {
+    switch (plan) {
+        case PLAN_MONTHLY:
+            return "Monthly";
+        case PLAN_QUARTERLY:
+            return "Quarterly";
+        case PLAN_ANNUAL:
+            return "Annual";
+        default:
+            return "Unknown";
+    }
+}
+
+string feeStatusToString(FeeStatus status) {
+    return (status == FEE_PAID) ? "Paid" : "Unpaid";
+}
+
 int findMemberIndexById(const Member members[], int memberId) {
     for (int i = 0; i < MAX_MEMBERS; i++) {
         if (members[i].registered && members[i].id == memberId) {
@@ -87,72 +123,77 @@ int findMemberIndexById(const Member members[], int memberId) {
     return -1;
 }
 
-// Counts free slots available across the entire 2D equipment matrix
-int countAvailableSlots(const int slotBookings[NUM_EQUIPMENT][NUM_SLOTS]) {
-    int freeCount = 0;
+int countFreeSlots(const int slotGrid[NUM_EQUIPMENT][NUM_SLOTS]) {
+    int freeSlots = 0;
     for (int r = 0; r < NUM_EQUIPMENT; r++) {
         for (int c = 0; c < NUM_SLOTS; c++) {
-            if (slotBookings[r][c] == 0) {
-                freeCount++;
+            if (slotGrid[r][c] == 0) {
+                freeSlots++;
             }
         }
     }
-    return freeCount;
+    return freeSlots;
 }
 
-// 1. Register Member (up to MAX_MEMBERS = 3 slots)
-void registerMember(Member members[]) {
-    cout << "\n--- Register Gym Member (Max " << MAX_MEMBERS << ") ---\n";
+int calculatePresentDays(const int attendance[MAX_MEMBERS][DAYS_IN_WEEK], int memberIdx) {
+    int totalPresent = 0;
+    for (int d = 0; d < DAYS_IN_WEEK; d++) {
+        if (attendance[memberIdx][d] == 1) {
+            totalPresent++;
+        }
+    }
+    return totalPresent;
+}
 
-    int slotIndex = -1;
+void registerMember(Member members[]) {
+    cout << "\n--- Register Member (Max " << MAX_MEMBERS << ") ---\n";
+
+    int freeSlot = -1;
     for (int i = 0; i < MAX_MEMBERS; i++) {
         if (!members[i].registered) {
-            slotIndex = i;
+            freeSlot = i;
             break;
         }
     }
 
-    if (slotIndex == -1) {
-        cout << "Member capacity full! All " << MAX_MEMBERS << " member slots are already registered.\n";
+    if (freeSlot == -1) {
+        cout << "All " << MAX_MEMBERS << " member slots are full.\n";
         return;
     }
 
-    int newId;
+    int memberId;
     while (true) {
-        newId = getValidatedInt("Enter Member ID (1 - 9999): ", 1, 9999);
-        if (findMemberIndexById(members, newId) != -1) {
-            cout << "Member ID " << newId << " is already in use. Enter a different ID.\n";
+        memberId = readIntInRange("Enter Member ID (1 - 9999): ", 1, 9999);
+        if (findMemberIndexById(members, memberId) != -1) {
+            cout << "Member ID " << memberId << " already exists. Enter another ID.\n";
         } else {
             break;
         }
     }
 
-    string name = getValidatedNonEmptyLine("Enter Member Name: ");
+    string name = readNonEmptyLine("Enter Member Name: ");
 
-    cout << "Select Membership Plan:\n";
+    cout << "Select Plan:\n";
     cout << "  1. Monthly\n";
     cout << "  2. Quarterly\n";
     cout << "  3. Annual\n";
-    int planChoice = getValidatedInt("Choose plan (1-3): ", 1, 3);
-    string plan = (planChoice == 1) ? "Monthly" : (planChoice == 2) ? "Quarterly" : "Annual";
+    int planChoice = readIntInRange("Choose plan (1-3): ", 1, 3);
 
-    int feeChoice = getValidatedInt("Has the membership fee been paid? (1 = Yes, 0 = No): ", 0, 1);
+    int feeChoice = readIntInRange("Fee paid? (1 = Paid, 0 = Unpaid): ", 0, 1);
 
-    members[slotIndex].id = newId;
-    members[slotIndex].name = name;
-    members[slotIndex].plan = plan;
-    members[slotIndex].feePaid = (feeChoice == 1);
-    members[slotIndex].registered = true;
+    members[freeSlot].id = memberId;
+    members[freeSlot].name = name;
+    members[freeSlot].plan = static_cast<MembershipPlan>(planChoice);
+    members[freeSlot].feeStatus = (feeChoice == 1) ? FEE_PAID : FEE_UNPAID;
+    members[freeSlot].registered = true;
 
-    cout << "Member registered successfully in Slot " << (slotIndex + 1)
-         << " (ID: " << members[slotIndex].id << ", Name: " << members[slotIndex].name << ").\n";
+    cout << "Registered Member ID " << memberId << " (" << name << ") in Slot " << (freeSlot + 1) << ".\n";
 }
 
-// 2. Mark Attendance (2D Grid: members x 7 days)
 void markAttendance(const Member members[], int attendance[MAX_MEMBERS][DAYS_IN_WEEK]) {
     cout << "\n--- Mark Weekly Attendance (1 = Present, 0 = Absent) ---\n";
 
-    int memberId = getValidatedInt("Enter Member ID to mark attendance: ", 1, 9999);
+    int memberId = readIntInRange("Enter Member ID: ", 1, 9999);
     int idx = findMemberIndexById(members, memberId);
 
     if (idx == -1) {
@@ -160,103 +201,91 @@ void markAttendance(const Member members[], int attendance[MAX_MEMBERS][DAYS_IN_
         return;
     }
 
-    cout << "Marking attendance for: " << members[idx].name << " (ID: " << members[idx].id << ")\n";
-    for (int d = 0; d < DAYS_IN_WEEK; d++) {
-        string prompt = "  " + DAY_NAMES[d] + " (1 = Present, 0 = Absent): ";
-        attendance[idx][d] = getValidatedInt(prompt, 0, 1);
+    cout << "Marking attendance for " << members[idx].name << " (ID: " << members[idx].id << "):\n";
+    int day = 0;
+    while (day < DAYS_IN_WEEK) {
+        string prompt = "  " + DAY_NAMES[day] + " (1 = Present, 0 = Absent): ";
+        attendance[idx][day] = readIntInRange(prompt, 0, 1);
+        day++;
     }
 
-    cout << "Weekly attendance recorded for " << members[idx].name << ".\n";
+    cout << "Attendance updated for " << members[idx].name << ".\n";
 }
 
-// Recursive helper: sums present days for a member from dayIndex up to DAYS_IN_WEEK - 1
-int recursiveAttendanceSum(const int attendance[MAX_MEMBERS][DAYS_IN_WEEK], int memberIdx, int dayIndex) {
-    if (memberIdx < 0 || memberIdx >= MAX_MEMBERS) {
-        return 0;
-    }
-    if (dayIndex >= DAYS_IN_WEEK) {
-        return 0;
-    }
-    int todayPresent = (attendance[memberIdx][dayIndex] == 1) ? 1 : 0;
-    return todayPresent + recursiveAttendanceSum(attendance, memberIdx, dayIndex + 1);
-}
+void viewAttendanceReport(const Member members[], const int attendance[MAX_MEMBERS][DAYS_IN_WEEK]) {
+    cout << "\n--- Weekly Attendance & Percentage ---\n";
 
-// 3. View Attendance & Percentage
-void viewAttendanceAndPercentage(const Member members[], const int attendance[MAX_MEMBERS][DAYS_IN_WEEK]) {
-    cout << "\n--- Attendance Grid & Percentage ---\n";
-
-    bool anyRegistered = false;
+    bool hasMembers = false;
     for (int i = 0; i < MAX_MEMBERS; i++) {
         if (members[i].registered) {
-            anyRegistered = true;
+            hasMembers = true;
             break;
         }
     }
 
-    if (!anyRegistered) {
-        cout << "No members registered yet.\n";
+    if (!hasMembers) {
+        cout << "No registered members to display.\n";
         return;
     }
 
-    cout << left << setw(8) << "ID"
+    cout << left << setw(7) << "ID"
          << setw(18) << "Name";
     for (int d = 0; d < DAYS_IN_WEEK; d++) {
         cout << setw(5) << DAY_NAMES[d];
     }
     cout << setw(10) << "Present"
-         << setw(12) << "Attendance" << "\n";
-    cout << string(88, '-') << "\n";
+         << setw(10) << "Percent" << "\n";
+    cout << string(85, '-') << "\n";
 
     for (int i = 0; i < MAX_MEMBERS; i++) {
         if (members[i].registered) {
-            int presentDays = recursiveAttendanceSum(attendance, i, 0);
+            int presentDays = calculatePresentDays(attendance, i);
             double percentage = (static_cast<double>(presentDays) / DAYS_IN_WEEK) * 100.0;
 
-            cout << left << setw(8) << members[i].id
+            cout << left << setw(7) << members[i].id
                  << setw(18) << members[i].name;
             for (int d = 0; d < DAYS_IN_WEEK; d++) {
                 cout << setw(5) << attendance[i][d];
             }
-            cout << setw(10) << (to_string(presentDays) + "/" + to_string(DAYS_IN_WEEK))
+            string ratio = to_string(presentDays) + "/" + to_string(DAYS_IN_WEEK);
+            cout << setw(10) << ratio
                  << fixed << setprecision(1) << percentage << "%\n";
         }
     }
 }
 
-// Displays the 2D Equipment x Time Slot matrix (0 = Available, otherwise Member ID)
-void displayEquipmentMatrix(const int slotBookings[NUM_EQUIPMENT][NUM_SLOTS]) {
-    cout << "\nCurrent Equipment Slot Matrix (0 = Free, ID = Booked Member ID):\n";
-    cout << left << setw(16) << "Equipment";
+void showSlotMatrix(const int slotGrid[NUM_EQUIPMENT][NUM_SLOTS]) {
+    cout << "\nEquipment Time-Slot Matrix (0 = Free, Non-zero = Member ID):\n";
+    cout << left << setw(15) << "Equipment";
     for (int c = 0; c < NUM_SLOTS; c++) {
-        cout << setw(10) << SLOT_TIMES[c];
+        cout << setw(9) << SLOT_TIMES[c];
     }
-    cout << "\n" << string(16 + NUM_SLOTS * 10, '-') << "\n";
+    cout << "\n" << string(15 + NUM_SLOTS * 9, '-') << "\n";
 
     for (int r = 0; r < NUM_EQUIPMENT; r++) {
-        cout << left << setw(16) << EQUIPMENT_NAMES[r];
+        cout << left << setw(15) << EQUIPMENT_NAMES[r];
         for (int c = 0; c < NUM_SLOTS; c++) {
-            cout << setw(10) << slotBookings[r][c];
+            cout << setw(9) << slotGrid[r][c];
         }
         cout << "\n";
     }
-    cout << "Total free slots available: " << countAvailableSlots(slotBookings)
+    cout << "Available slots: " << countFreeSlots(slotGrid)
          << " / " << (NUM_EQUIPMENT * NUM_SLOTS) << "\n";
 }
 
-// 4. Book Equipment Time Slot (2D Matrix: Equipment x Time Slots)
-void bookEquipmentSlot(const Member members[], int slotBookings[NUM_EQUIPMENT][NUM_SLOTS]) {
+void bookEquipmentSlot(const Member members[], int slotGrid[NUM_EQUIPMENT][NUM_SLOTS]) {
     cout << "\n--- Book Equipment Time Slot ---\n";
-    displayEquipmentMatrix(slotBookings);
+    showSlotMatrix(slotGrid);
 
-    if (countAvailableSlots(slotBookings) == 0) {
-        cout << "All equipment time slots are currently booked!\n";
+    if (countFreeSlots(slotGrid) == 0) {
+        cout << "No free slots available right now.\n";
         return;
     }
 
-    int memberId = getValidatedInt("\nEnter Registered Member ID: ", 1, 9999);
+    int memberId = readIntInRange("\nEnter Registered Member ID: ", 1, 9999);
     int memberIdx = findMemberIndexById(members, memberId);
     if (memberIdx == -1) {
-        cout << "Booking failed: Member ID " << memberId << " is not registered.\n";
+        cout << "Member ID " << memberId << " is not registered.\n";
         return;
     }
 
@@ -264,106 +293,237 @@ void bookEquipmentSlot(const Member members[], int slotBookings[NUM_EQUIPMENT][N
     for (int r = 0; r < NUM_EQUIPMENT; r++) {
         cout << "  " << (r + 1) << ". " << EQUIPMENT_NAMES[r] << "\n";
     }
-    int eqChoice = getValidatedInt("Choose equipment (1-3): ", 1, NUM_EQUIPMENT);
-    int eqIdx = eqChoice - 1;
+    int eqChoice = readIntInRange("Choose equipment (1-3): ", 1, NUM_EQUIPMENT);
 
     cout << "\nSelect Time Slot:\n";
     for (int c = 0; c < NUM_SLOTS; c++) {
-        string status = (slotBookings[eqIdx][c] == 0)
-            ? "[Available]"
-            : "[Booked by ID " + to_string(slotBookings[eqIdx][c]) + "]";
+        string status = (slotGrid[eqChoice - 1][c] == 0)
+            ? "[Free]"
+            : "[Booked by ID " + to_string(slotGrid[eqChoice - 1][c]) + "]";
         cout << "  " << (c + 1) << ". " << SLOT_TIMES[c] << " " << status << "\n";
     }
-    int slotChoice = getValidatedInt("Choose time slot (1-4): ", 1, NUM_SLOTS);
-    int slotIdx = slotChoice - 1;
+    int slotChoice = readIntInRange("Choose time slot (1-4): ", 1, NUM_SLOTS);
 
-    if (slotBookings[eqIdx][slotIdx] != 0) {
-        cout << "Slot already booked by Member ID " << slotBookings[eqIdx][slotIdx]
-             << ". Please choose another slot.\n";
+    int rIdx = eqChoice - 1;
+    int cIdx = slotChoice - 1;
+
+    if (slotGrid[rIdx][cIdx] != 0) {
+        cout << "Slot already booked by Member ID " << slotGrid[rIdx][cIdx] << ".\n";
         return;
     }
 
-    slotBookings[eqIdx][slotIdx] = memberId;
-    cout << "Confirmed! " << EQUIPMENT_NAMES[eqIdx] << " at " << SLOT_TIMES[slotIdx]
-         << " booked for " << members[memberIdx].name << " (ID: " << memberId << ").\n";
+    slotGrid[rIdx][cIdx] = memberId;
+    cout << "Booked " << EQUIPMENT_NAMES[rIdx] << " at " << SLOT_TIMES[cIdx]
+         << " for " << members[memberIdx].name << " (ID: " << memberId << ").\n";
 }
 
-// 5. Search Member by ID
-void searchMemberById(const Member members[], const int attendance[MAX_MEMBERS][DAYS_IN_WEEK]) {
+void searchMember(const Member members[], const int attendance[MAX_MEMBERS][DAYS_IN_WEEK]) {
     cout << "\n--- Search Member by ID ---\n";
-    int memberId = getValidatedInt("Enter Member ID to search: ", 1, 9999);
+    int memberId = readIntInRange("Enter Member ID: ", 1, 9999);
     int idx = findMemberIndexById(members, memberId);
 
     if (idx == -1) {
-        cout << "Member with ID " << memberId << " was not found.\n";
+        cout << "Member with ID " << memberId << " not found.\n";
         return;
     }
 
-    int presentDays = recursiveAttendanceSum(attendance, idx, 0);
+    int presentDays = calculatePresentDays(attendance, idx);
     double percentage = (static_cast<double>(presentDays) / DAYS_IN_WEEK) * 100.0;
 
-    cout << "\nMember Found:\n";
+    cout << "\nMember Details:\n";
     cout << "  ID        : " << members[idx].id << "\n";
     cout << "  Name      : " << members[idx].name << "\n";
-    cout << "  Plan      : " << members[idx].plan << "\n";
-    cout << "  Fee Status: " << (members[idx].feePaid ? "Paid" : "Unpaid") << "\n";
+    cout << "  Plan      : " << planToString(members[idx].plan) << "\n";
+    cout << "  Fee Status: " << feeStatusToString(members[idx].feeStatus) << "\n";
     cout << "  Attendance: " << presentDays << "/" << DAYS_IN_WEEK
          << " (" << fixed << setprecision(1) << percentage << "%)\n";
 }
 
-void displayMainMenu() {
-    cout << "\n========================================\n";
-    cout << "        GYM MANAGEMENT SYSTEM           \n";
-    cout << "========================================\n";
+// Uses a pointer to update fee status directly in the target Member record
+void updateMemberFeePointer(Member* targetMember, FeeStatus newStatus) {
+    if (targetMember != nullptr) {
+        targetMember->feeStatus = newStatus;
+    }
+}
+
+void updateFeeStatus(Member members[]) {
+    cout << "\n--- Update Member Fee Status ---\n";
+    int memberId = readIntInRange("Enter Member ID: ", 1, 9999);
+    int idx = findMemberIndexById(members, memberId);
+
+    if (idx == -1) {
+        cout << "Member with ID " << memberId << " not found.\n";
+        return;
+    }
+
+    int statusChoice = readIntInRange("Set fee status (1 = Paid, 0 = Unpaid): ", 0, 1);
+    FeeStatus updated = (statusChoice == 1) ? FEE_PAID : FEE_UNPAID;
+    updateMemberFeePointer(&members[idx], updated);
+
+    cout << "Updated fee status for " << members[idx].name
+         << " (ID: " << members[idx].id << ") to " << feeStatusToString(members[idx].feeStatus) << ".\n";
+}
+
+void saveDataToFile(const Member members[], const int attendance[MAX_MEMBERS][DAYS_IN_WEEK],
+                    const int slotGrid[NUM_EQUIPMENT][NUM_SLOTS]) {
+    ofstream outFile(DATA_FILE.c_str());
+    if (!outFile.is_open()) {
+        cout << "Error: Could not open " << DATA_FILE << " for writing.\n";
+        return;
+    }
+
+    for (int i = 0; i < MAX_MEMBERS; i++) {
+        outFile << members[i].registered << " "
+                << members[i].id << " "
+                << static_cast<int>(members[i].plan) << " "
+                << static_cast<int>(members[i].feeStatus) << " "
+                << members[i].name << "\n";
+    }
+
+    for (int i = 0; i < MAX_MEMBERS; i++) {
+        for (int d = 0; d < DAYS_IN_WEEK; d++) {
+            outFile << attendance[i][d] << (d + 1 < DAYS_IN_WEEK ? " " : "");
+        }
+        outFile << "\n";
+    }
+
+    for (int r = 0; r < NUM_EQUIPMENT; r++) {
+        for (int c = 0; c < NUM_SLOTS; c++) {
+            outFile << slotGrid[r][c] << (c + 1 < NUM_SLOTS ? " " : "");
+        }
+        outFile << "\n";
+    }
+
+    outFile.close();
+    cout << "Data saved to " << DATA_FILE << ".\n";
+}
+
+void loadDataFromFile(Member members[], int attendance[MAX_MEMBERS][DAYS_IN_WEEK],
+                      int slotGrid[NUM_EQUIPMENT][NUM_SLOTS]) {
+    ifstream inFile(DATA_FILE.c_str());
+    if (!inFile.is_open()) {
+        cout << "No saved file (" << DATA_FILE << ") found yet.\n";
+        return;
+    }
+
+    int regFlag = 0, idVal = 0, planVal = 1, feeVal = 0;
+    for (int i = 0; i < MAX_MEMBERS; i++) {
+        if (!(inFile >> regFlag >> idVal >> planVal >> feeVal)) {
+            cout << "Warning: File format incomplete while reading members.\n";
+            inFile.close();
+            return;
+        }
+        inFile.ignore(numeric_limits<streamsize>::max(), ' ');
+        string nameVal;
+        getline(inFile, nameVal);
+
+        members[i].registered = (regFlag == 1);
+        members[i].id = idVal;
+        members[i].plan = static_cast<MembershipPlan>(planVal);
+        members[i].feeStatus = (feeVal == 1) ? FEE_PAID : FEE_UNPAID;
+        members[i].name = nameVal;
+    }
+
+    for (int i = 0; i < MAX_MEMBERS; i++) {
+        for (int d = 0; d < DAYS_IN_WEEK; d++) {
+            if (!(inFile >> attendance[i][d])) {
+                cout << "Warning: File format incomplete while reading attendance.\n";
+                inFile.close();
+                return;
+            }
+        }
+    }
+
+    for (int r = 0; r < NUM_EQUIPMENT; r++) {
+        for (int c = 0; c < NUM_SLOTS; c++) {
+            if (!(inFile >> slotGrid[r][c])) {
+                cout << "Warning: File format incomplete while reading slots.\n";
+                inFile.close();
+                return;
+            }
+        }
+    }
+
+    inFile.close();
+    cout << "Data loaded from " << DATA_FILE << ".\n";
+}
+
+void handleFileMenu(Member members[], int attendance[MAX_MEMBERS][DAYS_IN_WEEK],
+                    int slotGrid[NUM_EQUIPMENT][NUM_SLOTS]) {
+    cout << "\n--- Text File Storage (" << DATA_FILE << ") ---\n";
+    cout << "1. Save current data to file\n";
+    cout << "2. Load data from file\n";
+    int choice = readIntInRange("Choose option (1-2): ", 1, 2);
+
+    if (choice == 1) {
+        saveDataToFile(members, attendance, slotGrid);
+    } else {
+        loadDataFromFile(members, attendance, slotGrid);
+    }
+}
+
+void printMenu() {
+    cout << "\n==========================================\n";
+    cout << "        GYM MANAGEMENT SYSTEM             \n";
+    cout << "==========================================\n";
     cout << "1. Register Member\n";
-    cout << "2. Mark Attendance (2D Grid)\n";
+    cout << "2. Mark Weekly Attendance (2D Array)\n";
     cout << "3. View Attendance & Percentage\n";
     cout << "4. Book Equipment Time Slot (2D Matrix)\n";
     cout << "5. Search Member by ID\n";
-    cout << "6. Exit\n";
-    cout << "========================================\n";
+    cout << "6. Update Member Fee Status\n";
+    cout << "7. Save / Load Data (Text File)\n";
+    cout << "8. Exit\n";
+    cout << "==========================================\n";
 }
 
 int main() {
     Member members[MAX_MEMBERS];
     int attendance[MAX_MEMBERS][DAYS_IN_WEEK] = {0};
-    int slotBookings[NUM_EQUIPMENT][NUM_SLOTS] = {0};
+    int slotGrid[NUM_EQUIPMENT][NUM_SLOTS] = {0};
 
     for (int i = 0; i < MAX_MEMBERS; i++) {
         members[i].id = 0;
         members[i].name = "";
-        members[i].plan = "";
-        members[i].feePaid = false;
+        members[i].plan = PLAN_MONTHLY;
+        members[i].feeStatus = FEE_UNPAID;
         members[i].registered = false;
     }
 
-    bool running = true;
-    while (running) {
-        displayMainMenu();
-        int choice = getValidatedInt("Enter your choice (1-6): ", 1, 6);
+    bool keepRunning = true;
+    do {
+        printMenu();
+        int rawChoice = readIntInRange("Enter your choice (1-8): ", 1, 8);
+        MenuOption option = static_cast<MenuOption>(rawChoice);
 
-        switch (choice) {
-            case 1:
+        switch (option) {
+            case OPT_REGISTER:
                 registerMember(members);
                 break;
-            case 2:
+            case OPT_MARK_ATTENDANCE:
                 markAttendance(members, attendance);
                 break;
-            case 3:
-                viewAttendanceAndPercentage(members, attendance);
+            case OPT_VIEW_ATTENDANCE:
+                viewAttendanceReport(members, attendance);
                 break;
-            case 4:
-                bookEquipmentSlot(members, slotBookings);
+            case OPT_BOOK_SLOT:
+                bookEquipmentSlot(members, slotGrid);
                 break;
-            case 5:
-                searchMemberById(members, attendance);
+            case OPT_SEARCH_MEMBER:
+                searchMember(members, attendance);
                 break;
-            case 6:
-                cout << "Exiting Gym Management System. Goodbye!\n";
-                running = false;
+            case OPT_UPDATE_FEE:
+                updateFeeStatus(members);
+                break;
+            case OPT_SAVE_LOAD:
+                handleFileMenu(members, attendance, slotGrid);
+                break;
+            case OPT_EXIT:
+                cout << "Exiting Gym Management System.\n";
+                keepRunning = false;
                 break;
         }
-    }
+    } while (keepRunning);
 
     return 0;
 }
